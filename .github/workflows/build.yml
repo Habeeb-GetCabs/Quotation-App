@@ -25,10 +25,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Run pricing engine & privacy unit tests
         run: npm test
@@ -67,7 +71,6 @@ jobs:
         run: ./gradlew assembleDebug assembleRelease --no-daemon
 
       - name: Sign Release APK (when keystore secrets are configured)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -75,6 +78,10 @@ jobs:
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set +x
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "Keystore secrets not configured; skipping release APK signing."
+            exit 0
+          fi
           echo "$KEYSTORE_B64" | base64 -d > /tmp/release.keystore
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)
           "$BUILD_TOOLS_DIR/zipalign" -v -p 4 \
@@ -89,10 +96,15 @@ jobs:
             android/app/build/outputs/apk/release/app-release-aligned.apk
           rm -f /tmp/release.keystore android/app/build/outputs/apk/release/app-release-aligned.apk
 
-      - name: Verify APK build outputs
+      - name: Prepare & verify APK artifacts
         run: |
-          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh android/app/build/outputs/apk/release/app-release-unsigned.apk
+          mkdir -p apk-artifacts
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk-artifacts/
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk apk-artifacts/
+          if [ -f android/app/build/outputs/apk/release/app-release-signed.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release-signed.apk apk-artifacts/
+          fi
+          ls -lh apk-artifacts/
 
       - name: Upload get Quotes Android APK Artifact
         uses: actions/upload-artifact@v4
@@ -100,7 +112,4 @@ jobs:
           name: get-quotes-android-apk
           retention-days: 30
           if-no-files-found: error
-          path: |
-            android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/build/outputs/apk/release/app-release-unsigned.apk
-            android/app/build/outputs/apk/release/app-release-signed.apk
+          path: apk-artifacts/*.apk
