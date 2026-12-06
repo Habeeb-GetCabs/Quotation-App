@@ -1,0 +1,6 @@
+{
+  "name": "QUICK SERVICE – Taxi Quotation",
+  "description": "Mobile-first taxi price calculator and quotation management system for QUICK SERVICE with Google Maps routing, dynamic round-trip free-time pricing, PDF export, and WhatsApp sharing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

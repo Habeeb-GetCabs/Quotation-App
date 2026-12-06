@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">get Quotes</string>
+    <string name="title_activity_main">get Quotes</string>
+    <string name="package_name">com.quickservice.taxi</string>
+    <string name="custom_url_scheme">com.quickservice.taxi</string>
+</resources>

@@ -1,0 +1,9 @@
+{
+  "name": "get Quotes – Taxi Quotation",
+  "short_name": "get Quotes",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#141517",
+  "theme_color": "#141517",
+  "description": "Mobile-first taxi price calculator and quotation management system for get Quotes."
+}
