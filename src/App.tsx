@@ -52,6 +52,10 @@ function getBrandInitials(name: string): string {
   return `${words[0][0]}${words[1][0]}`.toUpperCase();
 }
 
+function cloneValue<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 export default function App() {
   const [section, setSection] = useState<NavSection>('dashboard');
   const [tariffs, setTariffs] = useState<TariffConfig>(DEFAULT_TARIFF_CONFIG);
@@ -79,9 +83,9 @@ export default function App() {
           api.getSettings(),
           api.getQuotations(),
         ]);
-      setTariffs(fetchedTariffs);
-      setCompany(fetchedSettings);
-      setQuotations(fetchedQuotations);
+      setTariffs(fetchedTariffs || DEFAULT_TARIFF_CONFIG);
+      setCompany(fetchedSettings || DEFAULT_COMPANY_SETTINGS);
+      setQuotations(Array.isArray(fetchedQuotations) ? fetchedQuotations : []);
       setGlobalError(null);
     } catch (err) {
       setGlobalError(
@@ -151,7 +155,7 @@ export default function App() {
       tripType: form.tripType,
       route,
       internalBreakdown: breakdown,
-      tariffSnapshot: structuredClone(tariffs),
+      tariffSnapshot: cloneValue(tariffs),
       finalQuotedAmount: breakdown.finalQuotedAmount,
       manualAdjustment: breakdown.manualAdjustment,
       notes: existing?.notes || '',
@@ -257,7 +261,7 @@ export default function App() {
       setActiveResult({
         ...activeResult,
         route: latestRoute,
-        tariffSnapshot: structuredClone(tariffs),
+        tariffSnapshot: cloneValue(tariffs),
         internalBreakdown: breakdown,
         finalQuotedAmount: breakdown.finalQuotedAmount,
         updatedAt: new Date().toISOString(),
@@ -318,10 +322,10 @@ export default function App() {
     });
 
     const repricedDraft: QuotationRecord = {
-      ...structuredClone(record),
+      ...cloneValue(record),
       id: `draft-${Date.now()}`,
       quotationNumber: `${record.quotationNumber}-REPRICED`,
-      tariffSnapshot: structuredClone(tariffs),
+      tariffSnapshot: cloneValue(tariffs),
       internalBreakdown: breakdown,
       manualAdjustment: 0,
       finalQuotedAmount: breakdown.finalQuotedAmount,

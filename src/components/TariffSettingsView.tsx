@@ -9,18 +9,22 @@ interface TariffSettingsViewProps {
   onSave: (next: TariffConfig) => Promise<void>;
 }
 
+function cloneTariffs(config: TariffConfig): TariffConfig {
+  return JSON.parse(JSON.stringify(config)) as TariffConfig;
+}
+
 export function TariffSettingsView({
   tariffs,
   currencySymbol,
   onSave,
 }: TariffSettingsViewProps) {
-  const [draft, setDraft] = useState<TariffConfig>(() => structuredClone(tariffs));
+  const [draft, setDraft] = useState<TariffConfig>(() => cloneTariffs(tariffs));
   const [isSaving, setIsSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    setDraft(structuredClone(tariffs));
+    setDraft(cloneTariffs(tariffs));
   }, [tariffs]);
 
   const updateVehicleField = (
@@ -33,7 +37,7 @@ export function TariffSettingsView({
     if (!Number.isFinite(num) || num < 0) return;
 
     setDraft((prev) => {
-      const next = structuredClone(prev);
+      const next = cloneTariffs(prev);
       if (trip === 'outstationRoundTrip') {
         next[vehicle].outstationRoundTrip[field] = num;
       } else if (field !== 'driverBeta') {
@@ -62,7 +66,7 @@ export function TariffSettingsView({
   };
 
   const handleResetDefaults = () => {
-    setDraft(structuredClone(DEFAULT_TARIFF_CONFIG));
+    setDraft(cloneTariffs(DEFAULT_TARIFF_CONFIG));
     setSavedBanner(false);
   };
 
