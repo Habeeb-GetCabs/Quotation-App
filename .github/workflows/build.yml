@@ -78,12 +78,53 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools"
           ls -la "$SDK_ROOT/licenses"
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties', 'package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x android/gradlew
 
       - name: Build Debug & Release APKs
         working-directory: android
-        run: ./gradlew assembleDebug assembleRelease --no-daemon
+        run: |
+          cat << 'EOF' > /tmp/maven-mirror.init.gradle
+          allprojects {
+            buildscript {
+              repositories {
+                google()
+                maven {
+                  name = 'GoogleMavenCentralMirror'
+                  url = uri('https://maven-central.storage-download.googleapis.com/maven2')
+                }
+              }
+            }
+            repositories {
+              google()
+              maven {
+                name = 'GoogleMavenCentralMirror'
+                url = uri('https://maven-central.storage-download.googleapis.com/maven2')
+              }
+            }
+          }
+          EOF
+          for attempt in 1 2; do
+            echo "Gradle APK build attempt $attempt..."
+            if ./gradlew assembleDebug assembleRelease --no-daemon --init-script /tmp/maven-mirror.init.gradle; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 2 ]; then
+              echo "Gradle build failed on attempt $attempt; retrying in 15s..."
+              sleep 15
+            fi
+          done
+          exit 1
 
       - name: Sign Release APK (when keystore secrets are configured)
         env:
