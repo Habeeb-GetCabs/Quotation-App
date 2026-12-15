@@ -2,7 +2,9 @@ import type {
   CompanySettings,
   CustomerFacingQuotation,
   InternalFareBreakdown,
+  PlaceSelection,
   QuotationRecord,
+  RouteMetrics,
   TariffConfig,
   TripType,
   VehicleCategory,
@@ -284,6 +286,55 @@ export function calculateInternalFare(
     computedSubtotal,
     manualAdjustment: cleanAdjustment,
     finalQuotedAmount,
+  };
+}
+
+/**
+ * Builds RouteMetrics from an operator-entered approximate distance (km)
+ * so fares are calculated directly using the applicable per-km tariff without
+ * requiring a live route API call.
+ * If estDrivingHours is not provided, estimates driving duration at ~45 km/h
+ * (minimum 30 minutes) so round-trip dynamic free-time rules remain accurate.
+ */
+export function buildApproximateRouteMetrics(params: {
+  approxDistanceKm: number;
+  estDrivingHours?: number;
+  tripType: TripType;
+  pickup?: PlaceSelection;
+  drop?: PlaceSelection;
+}): RouteMetrics {
+  const { approxDistanceKm, estDrivingHours, tripType, pickup, drop } = params;
+  if (!Number.isFinite(approxDistanceKm) || approxDistanceKm <= 0) {
+    throw new Error('Approximate distance must be greater than 0 km.');
+  }
+
+  const roundedKm = Math.round(approxDistanceKm * 100) / 100;
+  const resolvedHours =
+    typeof estDrivingHours === 'number' &&
+    Number.isFinite(estDrivingHours) &&
+    estDrivingHours > 0
+      ? estDrivingHours
+      : Math.max(0.5, Math.round((roundedKm / 45) * 4) / 4);
+
+  const durationMinutes = Math.max(1, Math.round(resolvedHours * 60));
+
+  return {
+    distanceMeters: Math.round(roundedKm * 1000),
+    distanceKm: roundedKm,
+    durationSeconds: durationMinutes * 60,
+    durationMinutes,
+    encodedPolyline: '',
+    originLatLng:
+      pickup && typeof pickup.lat === 'number' && typeof pickup.lng === 'number'
+        ? { lat: pickup.lat, lng: pickup.lng }
+        : undefined,
+    destinationLatLng:
+      drop && typeof drop.lat === 'number' && typeof drop.lng === 'number'
+        ? { lat: drop.lat, lng: drop.lng }
+        : undefined,
+    isCompleteRoundTripRoute: tripType === 'OUTSTATION_ROUND_TRIP',
+    tollEstimate: null,
+    source: 'manual_distance',
   };
 }
 

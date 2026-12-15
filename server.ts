@@ -9,6 +9,15 @@ import {
   DEFAULT_TARIFF_CONFIG,
   calculateInternalFare,
 } from './src/engine/pricing.ts';
+import {
+  buildOlaDirectionsUrl,
+  buildRouteWaypoint,
+  isGooglePlaceId,
+  isValidOlaPlaceId,
+  parseOlaAutocompleteResponse,
+  parseOlaDirectionsResponse,
+  parseOlaPlaceDetailsResponse,
+} from './src/utils/olaMaps.ts';
 import type {
   CompanySettings,
   QuotationRecord,
@@ -261,6 +270,29 @@ function getMapsServerKey(): string {
   );
 }
 
+function getOlaMapsServerKey(): string {
+  const direct =
+    process.env.OLA_MAPS_API_KEY?.trim() ||
+    process.env.VITE_OLA_MAPS_API_KEY?.trim() ||
+    process.env['(OLA_MAPS_API_KEY)']?.trim() ||
+    process.env['(VITE_OLA_MAPS_API_KEY)']?.trim();
+  if (direct) return direct;
+
+  for (const [key, val] of Object.entries(process.env)) {
+    const normalized = key.replace(/[^a-zA-Z0-9_]/g, '').toUpperCase();
+    if (
+      (normalized === 'OLA_MAPS_API_KEY' ||
+        normalized === 'VITE_OLA_MAPS_API_KEY' ||
+        normalized === 'OLAMAPS_API_KEY' ||
+        normalized === 'OLA_API_KEY') &&
+      val?.trim()
+    ) {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
 function parseDurationSeconds(durationStr: unknown): number {
   if (typeof durationStr !== 'string') return 0;
   const match = durationStr.match(/^(\d+(?:\.\d+)?)s$/);
@@ -299,20 +331,7 @@ function buildWaypointPayload(loc: {
   lat?: number;
   lng?: number;
 }) {
-  if (typeof loc.lat === 'number' && typeof loc.lng === 'number') {
-    return {
-      location: {
-        latLng: {
-          latitude: loc.lat,
-          longitude: loc.lng,
-        },
-      },
-    };
-  }
-  if (loc.placeId && /^[A-Za-z0-9_-]{8,256}$/.test(loc.placeId)) {
-    return { placeId: loc.placeId };
-  }
-  return { address: String(loc.address || '').trim() };
+  return buildRouteWaypoint(loc);
 }
 
 function generateQuotationNumber(seq: number): string {
@@ -335,12 +354,19 @@ async function startServer() {
 
   // --- Health check ---
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, hasMapsKey: Boolean(getMapsServerKey()) });
+    const hasOlaMapsKey = Boolean(getOlaMapsServerKey());
+    res.json({
+      ok: true,
+      hasMapsKey: Boolean(getMapsServerKey()),
+      hasOlaMapsKey,
+      locationProvider: hasOlaMapsKey ? 'ola_maps' : 'google_places',
+    });
   });
 
-  // --- Google Places API (New): Autocomplete Proxy ---
+  // --- Location Autocomplete Proxy (Ola Maps primary when OLA_MAPS_API_KEY is set, else Google Places New) ---
   app.post('/api/maps/autocomplete', async (req, res) => {
-    const apiKey = getMapsServerKey();
+    const olaKey = getOlaMapsServerKey();
+    const googleKey = getMapsServerKey();
     const input = typeof req.body?.input === 'string' ? req.body.input.trim() : '';
     const sessionToken =
       typeof req.body?.sessionToken === 'string'
@@ -350,9 +376,52 @@ async function startServer() {
     if (!input || input.length < 2) {
       return res.json({ suggestions: [] });
     }
-    if (!apiKey) {
+
+    // 1. Prefer Ola Maps Places Autocomplete when user configured OLA_MAPS_API_KEY
+    if (olaKey) {
+      try {
+        const olaUrl = new URL('https://api.olamaps.io/places/v1/autocomplete');
+        olaUrl.searchParams.set('input', input);
+        olaUrl.searchParams.set('api_key', olaKey);
+
+        const olaRes = await fetch(olaUrl.toString(), {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'X-Request-Id': sessionToken || `gq-${Date.now()}`,
+          },
+        });
+
+        const olaData = await olaRes.json().catch(() => ({}));
+        if (olaRes.ok) {
+          const suggestions = parseOlaAutocompleteResponse(olaData);
+          return res.json({ suggestions, provider: 'ola' });
+        }
+
+        // If Ola Maps returned an error and no Google key is available, surface the error
+        if (!googleKey) {
+          const msg =
+            (olaData as { message?: string; error_message?: string })?.message ||
+            (olaData as { error_message?: string })?.error_message ||
+            `Ola Maps autocomplete failed (${olaRes.status}).`;
+          return res.status(olaRes.status).json({ error: msg, suggestions: [] });
+        }
+        console.warn('Ola Maps autocomplete non-OK, falling back to Google Places:', olaRes.status);
+      } catch (err) {
+        if (!googleKey) {
+          console.error('Ola Maps autocomplete proxy error:', err);
+          return res.status(502).json({
+            error: 'Unable to reach Ola Maps Places API.',
+            suggestions: [],
+          });
+        }
+        console.warn('Ola Maps autocomplete network error, falling back to Google Places:', err);
+      }
+    }
+
+    if (!googleKey) {
       return res.status(503).json({
-        error: 'Google Maps API key is not configured on the server.',
+        error: 'Location search API key (OLA_MAPS_API_KEY or GOOGLE_MAPS_API_KEY) is not configured.',
         suggestions: [],
       });
     }
@@ -364,7 +433,7 @@ async function startServer() {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'X-Goog-Api-Key': apiKey,
+            'X-Goog-Api-Key': googleKey,
             'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
             'X-Goog-FieldMask':
               'suggestions.placePrediction.placeId,suggestions.placePrediction.text.text,suggestions.placePrediction.structuredFormat',
@@ -407,9 +476,10 @@ async function startServer() {
           description: p.text!.text!,
           mainText: p.structuredFormat?.mainText?.text || p.text!.text!,
           secondaryText: p.structuredFormat?.secondaryText?.text || '',
+          provider: 'google' as const,
         }));
 
-      return res.json({ suggestions });
+      return res.json({ suggestions, provider: 'google' });
     } catch (err) {
       console.error('Autocomplete proxy error:', err);
       return res.status(502).json({
@@ -419,19 +489,63 @@ async function startServer() {
     }
   });
 
-  // --- Google Places API (New): Place Details Proxy ---
+  // --- Place Details Proxy (supports both Ola Maps and Google Places New) ---
   app.post('/api/maps/place-details', async (req, res) => {
-    const apiKey = getMapsServerKey();
+    const olaKey = getOlaMapsServerKey();
+    const googleKey = getMapsServerKey();
     const placeId = typeof req.body?.placeId === 'string' ? req.body.placeId.trim() : '';
+    const requestedProvider =
+      req.body?.provider === 'ola' || req.body?.provider === 'google'
+        ? req.body.provider
+        : undefined;
     const sessionToken =
       typeof req.body?.sessionToken === 'string'
         ? req.body.sessionToken.slice(0, 128)
         : undefined;
 
-    if (!/^[A-Za-z0-9_-]{8,256}$/.test(placeId)) {
+    const useOla =
+      Boolean(olaKey) &&
+      (requestedProvider === 'ola' ||
+        placeId.toLowerCase().startsWith('ola') ||
+        !googleKey);
+
+    if (useOla) {
+      if (!isValidOlaPlaceId(placeId)) {
+        return res.status(400).json({ error: 'Invalid Ola Maps placeId.' });
+      }
+      try {
+        const olaUrl = new URL('https://api.olamaps.io/places/v1/details');
+        olaUrl.searchParams.set('place_id', placeId);
+        olaUrl.searchParams.set('api_key', olaKey);
+
+        const olaRes = await fetch(olaUrl.toString(), {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'X-Request-Id': sessionToken || `gq-${Date.now()}`,
+          },
+        });
+
+        const olaData = await olaRes.json().catch(() => ({}));
+        if (!olaRes.ok) {
+          const msg =
+            (olaData as { message?: string; error_message?: string })?.message ||
+            (olaData as { error_message?: string })?.error_message ||
+            'Failed to fetch Ola Maps place details.';
+          return res.status(olaRes.status).json({ error: msg });
+        }
+
+        return res.json(parseOlaPlaceDetailsResponse(olaData, placeId));
+      } catch (err) {
+        console.error('Ola Maps place details proxy error:', err);
+        return res.status(502).json({ error: 'Unable to fetch Ola Maps place details.' });
+      }
+    }
+
+    if (!isGooglePlaceId(placeId)) {
       return res.status(400).json({ error: 'Invalid placeId.' });
     }
-    if (!apiKey) {
+    if (!googleKey) {
       return res.status(503).json({ error: 'Google Maps API key is not configured.' });
     }
 
@@ -444,7 +558,7 @@ async function startServer() {
       const response = await fetch(url.toString(), {
         method: 'GET',
         headers: {
-          'X-Goog-Api-Key': apiKey,
+          'X-Goog-Api-Key': googleKey,
           'X-Goog-Maps-Solution-ID': GMP_SOLUTION_ID,
           'X-Goog-FieldMask': 'id,formattedAddress,displayName,location',
         },
@@ -477,8 +591,9 @@ async function startServer() {
     }
   });
 
-  // --- Google Routes API: Compute Driving Route + Tolls ---
+  // --- Driving Route Proxy (Ola Maps Directions primary when OLA_MAPS_API_KEY + coords available, else Google Routes API) ---
   app.post('/api/maps/route', async (req, res) => {
+    const olaKey = getOlaMapsServerKey();
     const apiKey = getMapsServerKey();
     const pickup = req.body?.pickup;
     const drop = req.body?.drop;
@@ -495,13 +610,53 @@ async function startServer() {
       });
     }
 
+    const isRoundTrip = tripType === 'OUTSTATION_ROUND_TRIP';
+
+    // 1. Prefer Ola Maps Directions API when OLA_MAPS_API_KEY is configured and lat/lng are available
+    if (olaKey) {
+      const olaDirectionsUrl = buildOlaDirectionsUrl(pickup, drop, isRoundTrip, olaKey);
+      if (olaDirectionsUrl) {
+        try {
+          const olaRes = await fetch(olaDirectionsUrl, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'X-Request-Id': `gq-route-${Date.now()}`,
+            },
+          });
+          const olaData = await olaRes.json().catch(() => ({}));
+          if (olaRes.ok) {
+            const metrics = parseOlaDirectionsResponse(olaData, pickup, drop, isRoundTrip);
+            if (metrics) {
+              return res.json(metrics);
+            }
+          }
+          if (!apiKey) {
+            const msg =
+              (olaData as { message?: string; error_message?: string })?.message ||
+              (olaData as { error_message?: string })?.error_message ||
+              `Ola Maps Directions request failed (${olaRes.status}).`;
+            return res.status(olaRes.ok ? 404 : olaRes.status).json({ error: msg });
+          }
+          console.warn('Ola Maps Directions non-OK, falling back to Google Routes:', olaRes.status);
+        } catch (err) {
+          if (!apiKey) {
+            console.error('Ola Maps Directions proxy error:', err);
+            return res.status(502).json({
+              error: 'Unable to reach Ola Maps Directions API.',
+            });
+          }
+          console.warn('Ola Maps Directions network error, falling back to Google Routes:', err);
+        }
+      }
+    }
+
     if (!apiKey) {
       return res.status(503).json({
-        error: 'Google Maps API key is not configured on the server.',
+        error: 'Route API key (OLA_MAPS_API_KEY or GOOGLE_MAPS_API_KEY) is not configured on the server.',
       });
     }
 
-    const isRoundTrip = tripType === 'OUTSTATION_ROUND_TRIP';
     const originWaypoint = buildWaypointPayload(pickup);
     const dropWaypoint = buildWaypointPayload(drop);
 

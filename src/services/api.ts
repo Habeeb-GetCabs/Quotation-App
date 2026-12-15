@@ -13,13 +13,17 @@ import {
   isValidTariffConfig,
   localStore,
 } from './localStore';
+import {
+  buildOlaDirectionsUrl,
+  buildRouteWaypoint,
+  parseOlaAutocompleteResponse,
+  parseOlaDirectionsResponse,
+  parseOlaPlaceDetailsResponse,
+  type AutocompletePrediction,
+  type PlacesProvider,
+} from '../utils/olaMaps';
 
-export interface AutocompletePrediction {
-  placeId: string;
-  description: string;
-  mainText: string;
-  secondaryText: string;
-}
+export type { AutocompletePrediction, PlacesProvider };
 
 const GMP_ATTRIBUTION_ID = 'gmp_mcp_codeassist_v1_aistudio';
 
@@ -45,6 +49,11 @@ const SUPABASE_ANON_KEY = (
 const BROWSER_MAPS_KEY = (
   (import.meta as unknown as { env?: Record<string, string | undefined> }).env
     ?.VITE_GOOGLE_MAPS_API_KEY || ''
+).trim();
+
+const BROWSER_OLA_MAPS_KEY = (
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_OLA_MAPS_API_KEY || ''
 ).trim();
 
 class BackendUnavailableError extends Error {
@@ -142,11 +151,7 @@ function parseDurationSeconds(durationStr?: string): number {
 }
 
 function toWaypoint(place: PlaceSelection): Record<string, unknown> {
-  if (place.placeId) return { placeId: place.placeId };
-  if (typeof place.lat === 'number' && typeof place.lng === 'number') {
-    return { location: { latLng: { latitude: place.lat, longitude: place.lng } } };
-  }
-  return { address: place.address };
+  return buildRouteWaypoint(place);
 }
 
 function parseTollEstimate(route: Record<string, unknown>): TollEstimate | null {
@@ -202,6 +207,36 @@ async function directAutocompletePlaces(
   input: string,
   sessionToken: string
 ): Promise<{ suggestions: AutocompletePrediction[] }> {
+  // 1. Prefer Ola Maps Places Autocomplete when VITE_OLA_MAPS_API_KEY is configured
+  if (BROWSER_OLA_MAPS_KEY) {
+    try {
+      const olaUrl = new URL('https://api.olamaps.io/places/v1/autocomplete');
+      olaUrl.searchParams.set('input', input.trim());
+      olaUrl.searchParams.set('api_key', BROWSER_OLA_MAPS_KEY);
+
+      const olaRes = await fetch(olaUrl.toString(), {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'X-Request-Id': sessionToken || `gq-${Date.now()}`,
+        },
+      });
+      const olaData = await olaRes.json().catch(() => ({}));
+      if (olaRes.ok) {
+        return { suggestions: parseOlaAutocompleteResponse(olaData) };
+      }
+      if (!BROWSER_MAPS_KEY) {
+        throw new Error(
+          olaData?.message ||
+            olaData?.error_message ||
+            `Ola Maps autocomplete failed (${olaRes.status})`
+        );
+      }
+    } catch (err) {
+      if (!BROWSER_MAPS_KEY) throw err;
+    }
+  }
+
   const proxyResult = await callSupabaseMapsProxy<{
     suggestions: AutocompletePrediction[];
   }>('autocomplete', { input, sessionToken }).catch(() => null);
@@ -209,7 +244,7 @@ async function directAutocompletePlaces(
 
   if (!BROWSER_MAPS_KEY) {
     throw new Error(
-      'Google Maps API key is not configured for this build. You can still type addresses and use manual distance fallback.'
+      'Location API key (VITE_OLA_MAPS_API_KEY or VITE_GOOGLE_MAPS_API_KEY) is not configured for this build. You can still type addresses and use manual distance fallback.'
     );
   }
 
@@ -246,6 +281,7 @@ async function directAutocompletePlaces(
         description: textObj?.text || '',
         mainText: structured?.mainText?.text || textObj?.text || '',
         secondaryText: structured?.secondaryText?.text || '',
+        provider: 'google' as const,
       };
     });
 
@@ -254,8 +290,36 @@ async function directAutocompletePlaces(
 
 async function directGetPlaceDetails(
   placeId: string,
-  sessionToken: string
+  sessionToken: string,
+  provider?: PlacesProvider
 ): Promise<PlaceSelection> {
+  const useOla =
+    Boolean(BROWSER_OLA_MAPS_KEY) &&
+    (provider === 'ola' || placeId.toLowerCase().startsWith('ola') || !BROWSER_MAPS_KEY);
+
+  if (useOla) {
+    const olaUrl = new URL('https://api.olamaps.io/places/v1/details');
+    olaUrl.searchParams.set('place_id', placeId);
+    olaUrl.searchParams.set('api_key', BROWSER_OLA_MAPS_KEY);
+
+    const olaRes = await fetch(olaUrl.toString(), {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-Request-Id': sessionToken || `gq-${Date.now()}`,
+      },
+    });
+    const olaData = await olaRes.json().catch(() => ({}));
+    if (!olaRes.ok) {
+      throw new Error(
+        olaData?.message ||
+          olaData?.error_message ||
+          `Ola Maps place details failed (${olaRes.status})`
+      );
+    }
+    return parseOlaPlaceDetailsResponse(olaData, placeId);
+  }
+
   const proxyResult = await callSupabaseMapsProxy<PlaceSelection>('place-details', {
     placeId,
     sessionToken,
@@ -263,7 +327,7 @@ async function directGetPlaceDetails(
   if (proxyResult) return proxyResult;
 
   if (!BROWSER_MAPS_KEY) {
-    throw new Error('Google Maps API key is not configured.');
+    throw new Error('Location API key is not configured.');
   }
 
   const url = new URL(
@@ -303,6 +367,43 @@ async function directComputeRoute(
   drop: PlaceSelection,
   tripType: TripType
 ): Promise<RouteMetrics> {
+  const isRoundTrip = tripType === 'OUTSTATION_ROUND_TRIP';
+
+  // 1. Prefer Ola Maps Directions API when VITE_OLA_MAPS_API_KEY is configured and coordinates exist
+  if (BROWSER_OLA_MAPS_KEY) {
+    const olaDirectionsUrl = buildOlaDirectionsUrl(
+      pickup,
+      drop,
+      isRoundTrip,
+      BROWSER_OLA_MAPS_KEY
+    );
+    if (olaDirectionsUrl) {
+      try {
+        const olaRes = await fetch(olaDirectionsUrl, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'X-Request-Id': `gq-route-${Date.now()}`,
+          },
+        });
+        const olaData = await olaRes.json().catch(() => ({}));
+        if (olaRes.ok) {
+          const metrics = parseOlaDirectionsResponse(olaData, pickup, drop, isRoundTrip);
+          if (metrics) return metrics;
+        }
+        if (!BROWSER_MAPS_KEY) {
+          throw new Error(
+            olaData?.message ||
+              olaData?.error_message ||
+              `Ola Maps Directions error (${olaRes.status})`
+          );
+        }
+      } catch (err) {
+        if (!BROWSER_MAPS_KEY) throw err;
+      }
+    }
+  }
+
   const proxyResult = await callSupabaseMapsProxy<RouteMetrics>('route', {
     pickup,
     drop,
@@ -312,11 +413,9 @@ async function directComputeRoute(
 
   if (!BROWSER_MAPS_KEY) {
     throw new Error(
-      'Google Maps API key is not configured in this APK build. Use the manual distance fallback below.'
+      'Route API key (VITE_OLA_MAPS_API_KEY or VITE_GOOGLE_MAPS_API_KEY) is not configured in this APK build. Use the Approx. Distance (km) field instead.'
     );
   }
-
-  const isRoundTrip = tripType === 'OUTSTATION_ROUND_TRIP';
   const body: Record<string, unknown> = {
     origin: toWaypoint(pickup),
     destination: isRoundTrip ? toWaypoint(pickup) : toWaypoint(drop),
@@ -482,15 +581,19 @@ export const api = {
     }
   },
 
-  getPlaceDetails: async (placeId: string, sessionToken: string) => {
+  getPlaceDetails: async (
+    placeId: string,
+    sessionToken: string,
+    provider?: PlacesProvider
+  ) => {
     try {
       return await requestJson<PlaceSelection>('/api/maps/place-details', {
         method: 'POST',
-        body: JSON.stringify({ placeId, sessionToken }),
+        body: JSON.stringify({ placeId, sessionToken, provider }),
       });
     } catch (err) {
       if (err instanceof BackendUnavailableError) {
-        return directGetPlaceDetails(placeId, sessionToken);
+        return directGetPlaceDetails(placeId, sessionToken, provider);
       }
       throw err;
     }

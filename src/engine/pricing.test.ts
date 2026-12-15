@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   CUSTOMER_DISCLAIMER,
   DEFAULT_TARIFF_CONFIG,
+  buildApproximateRouteMetrics,
   calculateBookingDurationHours,
   calculateInternalFare,
   calculateRoundTripExtraTime,
@@ -318,4 +319,49 @@ test('12. Customer-facing quotation sanitizer NEVER exposes internal pricing fie
   assert.equal(serialized.includes('tariffSnapshot'), false);
   // Toll must NEVER be added into finalQuotedAmount
   assert.equal(customerView.finalQuotedAmount, 3950);
+});
+
+test('13. Optional Approx. Distance (km) calculates exact per-km fare and supports round-trip duration', () => {
+  const localRoute = buildApproximateRouteMetrics({
+    approxDistanceKm: 50,
+    tripType: 'LOCAL',
+  });
+  assert.equal(localRoute.distanceKm, 50);
+  assert.equal(localRoute.source, 'manual_distance');
+
+  const localFare = calculateInternalFare({
+    vehicleCategory: 'SEDAN',
+    tripType: 'LOCAL',
+    distanceKm: localRoute.distanceKm,
+    drivingDurationMinutes: localRoute.durationMinutes,
+    pickupDate: '2026-12-16',
+    pickupTime: '09:00',
+    dropDate: '2026-12-16',
+    dropTime: '12:00',
+    tariffs: DEFAULT_TARIFF_CONFIG,
+  });
+  // Sedan Local: ₹80 + (50 * ₹28) = ₹1,480
+  assert.equal(localFare.finalQuotedAmount, 1480);
+
+  const rtRoute = buildApproximateRouteMetrics({
+    approxDistanceKm: 200,
+    estDrivingHours: 4,
+    tripType: 'OUTSTATION_ROUND_TRIP',
+  });
+  assert.equal(rtRoute.durationMinutes, 240);
+  assert.equal(rtRoute.isCompleteRoundTripRoute, true);
+
+  const rtFare = calculateInternalFare({
+    vehicleCategory: 'SUV',
+    tripType: 'OUTSTATION_ROUND_TRIP',
+    distanceKm: rtRoute.distanceKm,
+    drivingDurationMinutes: rtRoute.durationMinutes,
+    pickupDate: '2026-12-16',
+    pickupTime: '08:00',
+    dropDate: '2026-12-16',
+    dropTime: '15:00', // 7h booking vs 6h free allowance => 1 extra hr (₹150)
+    tariffs: DEFAULT_TARIFF_CONFIG,
+  });
+  // SUV Round-Trip: ₹500 base + (200 * ₹20 = ₹4,000) + ₹600 beta + ₹150 extra = ₹5,250
+  assert.equal(rtFare.finalQuotedAmount, 5250);
 });

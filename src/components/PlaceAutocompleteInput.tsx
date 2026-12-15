@@ -120,25 +120,29 @@ export function PlaceAutocompleteInput({
       setIsOpen(false);
       setFetchError(null);
 
-      // Immediately propagate selected address & placeId, then enrich coordinates
+      // Immediately propagate selected address, placeId & any prediction coordinates, then enrich via Place Details
       const provisional: PlaceSelection = {
         placeId: prediction.placeId,
         address: prediction.description,
         mainText: prediction.mainText,
+        ...(typeof prediction.lat === 'number' && typeof prediction.lng === 'number'
+          ? { lat: prediction.lat, lng: prediction.lng }
+          : {}),
       };
       onChange(provisional);
 
       try {
         const details = await api.getPlaceDetails(
           prediction.placeId,
-          sessionTokenRef.current
+          sessionTokenRef.current,
+          prediction.provider
         );
         onChange({
           placeId: details.placeId || prediction.placeId,
           address: details.address || prediction.description,
           mainText: details.mainText || prediction.mainText,
-          lat: details.lat,
-          lng: details.lng,
+          lat: typeof details.lat === 'number' ? details.lat : prediction.lat,
+          lng: typeof details.lng === 'number' ? details.lng : prediction.lng,
         });
       } catch (err) {
         console.error('Place details lookup failed:', err);

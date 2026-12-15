@@ -70,7 +70,7 @@ export interface RouteMetrics {
   destinationLatLng?: { lat: number; lng: number };
   isCompleteRoundTripRoute: boolean;
   tollEstimate: TollEstimate | null;
-  source: 'google_routes_api' | 'manual_distance';
+  source: 'google_routes_api' | 'ola_maps_directions' | 'manual_distance';
 }
 
 export interface QuotationFormInput {
@@ -84,6 +84,10 @@ export interface QuotationFormInput {
   dropTime: string;   // HH:mm
   vehicleCategory: VehicleCategory;
   tripType: TripType;
+  /** Optional operator-entered approximate distance in km (bypasses live route API when provided). */
+  approxDistanceKm?: string;
+  /** Optional operator-entered estimated driving duration in hours (used with approxDistanceKm on round trips). */
+  approxDrivingHours?: string;
 }
 
 export interface InternalFareBreakdown {

@@ -284,6 +284,15 @@ export default function App() {
       dropTime: record.dropTime,
       vehicleCategory: record.vehicleCategory,
       tripType: record.tripType,
+      approxDistanceKm:
+        record.route.source === 'manual_distance'
+          ? String(record.route.distanceKm)
+          : '',
+      approxDrivingHours:
+        record.route.source === 'manual_distance' &&
+        record.tripType === 'OUTSTATION_ROUND_TRIP'
+          ? String(Math.round((record.route.durationMinutes / 60) * 100) / 100)
+          : '',
     });
     setSection('new');
   };
@@ -301,6 +310,15 @@ export default function App() {
       dropTime: record.dropTime,
       vehicleCategory: record.vehicleCategory,
       tripType: record.tripType,
+      approxDistanceKm:
+        record.route.source === 'manual_distance'
+          ? String(record.route.distanceKm)
+          : '',
+      approxDrivingHours:
+        record.route.source === 'manual_distance' &&
+        record.tripType === 'OUTSTATION_ROUND_TRIP'
+          ? String(Math.round((record.route.durationMinutes / 60) * 100) / 100)
+          : '',
     });
     setSection('new');
   };

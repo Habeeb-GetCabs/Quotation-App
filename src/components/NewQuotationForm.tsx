@@ -11,6 +11,7 @@ import {
   User,
 } from 'lucide-react';
 import {
+  buildApproximateRouteMetrics,
   calculateBookingDurationHours,
   calculateInternalFare,
   formatTripTypeLabel,
@@ -65,6 +66,8 @@ export function createDefaultFormInput(): QuotationFormInput {
     dropTime: '17:00',
     vehicleCategory: 'SEDAN',
     tripType: 'OUTSTATION_ROUND_TRIP',
+    approxDistanceKm: '',
+    approxDrivingHours: '',
   };
 }
 
@@ -140,6 +143,18 @@ export function NewQuotationForm({
             : 'Drop date and time must be after pickup date and time.';
       }
     }
+    if (form.approxDistanceKm && form.approxDistanceKm.trim() !== '') {
+      const parsedKm = Number(form.approxDistanceKm);
+      if (!Number.isFinite(parsedKm) || parsedKm <= 0) {
+        errors.approxDistanceKm = 'Enter a valid approximate distance greater than 0 km.';
+      }
+    }
+    if (form.approxDrivingHours && form.approxDrivingHours.trim() !== '') {
+      const parsedHrs = Number(form.approxDrivingHours);
+      if (!Number.isFinite(parsedHrs) || parsedHrs <= 0) {
+        errors.approxDrivingHours = 'Enter a valid driving time greater than 0 hours.';
+      }
+    }
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
   };
@@ -158,6 +173,49 @@ export function NewQuotationForm({
     e.preventDefault();
     setRouteError(null);
     if (!validateForm()) return;
+
+    // If operator entered an optional Approximate Distance (km), calculate directly per km
+    const trimmedApproxKm = (form.approxDistanceKm || '').trim();
+    if (trimmedApproxKm !== '') {
+      try {
+        const approxKm = Number(trimmedApproxKm);
+        const trimmedApproxHrs = (form.approxDrivingHours || '').trim();
+        const estDrivingHours =
+          trimmedApproxHrs !== '' ? Number(trimmedApproxHrs) : undefined;
+
+        const approxRoute = buildApproximateRouteMetrics({
+          approxDistanceKm: approxKm,
+          estDrivingHours,
+          tripType: form.tripType,
+          pickup: form.pickup,
+          drop: form.drop,
+        });
+
+        calculateInternalFare({
+          vehicleCategory: form.vehicleCategory,
+          tripType: form.tripType,
+          distanceKm: approxRoute.distanceKm,
+          drivingDurationMinutes: approxRoute.durationMinutes,
+          pickupDate: form.pickupDate,
+          pickupTime: form.pickupTime,
+          dropDate: form.dropDate,
+          dropTime: form.dropTime,
+          tariffs,
+        });
+
+        setRoutePreview(approxRoute);
+        setShowManualFallback(false);
+        onCalculated({ form, route: approxRoute, editingRecordId });
+        return;
+      } catch (err) {
+        setRouteError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to calculate fare with the entered approximate distance.'
+        );
+        return;
+      }
+    }
 
     setIsCalculating(true);
     try {
@@ -362,6 +420,100 @@ export function NewQuotationForm({
                 required
                 errorText={fieldErrors.drop}
               />
+
+              <div className="pt-1 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="qs-approx-km"
+                    className="block text-sm font-medium text-[#141517] mb-1.5"
+                  >
+                    Approx. Distance (km){' '}
+                    <span className="text-neutral-400 font-normal">(Optional)</span>
+                  </label>
+                  <input
+                    id="qs-approx-km"
+                    type="number"
+                    inputMode="decimal"
+                    min="0.1"
+                    step="0.1"
+                    value={form.approxDistanceKm || ''}
+                    onChange={(e) => {
+                      setForm((prev) => ({
+                        ...prev,
+                        approxDistanceKm: e.target.value,
+                      }));
+                      if (fieldErrors.approxDistanceKm) {
+                        setFieldErrors((prev) => ({ ...prev, approxDistanceKm: '' }));
+                      }
+                    }}
+                    placeholder={
+                      form.tripType === 'OUTSTATION_ROUND_TRIP'
+                        ? 'e.g. 280 (total round-trip km)'
+                        : 'e.g. 45 (leave blank for live map)'
+                    }
+                    className={`w-full min-h-[46px] px-3.5 py-2.5 bg-white border rounded-xl text-sm text-[#141517] tabular-nums-mono placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#F5B800] focus:border-[#141517] ${
+                      fieldErrors.approxDistanceKm ? 'border-red-500' : 'border-[#D9D9D2]'
+                    }`}
+                  />
+                  {fieldErrors.approxDistanceKm ? (
+                    <p className="mt-1.5 text-xs text-red-600" role="alert">
+                      {fieldErrors.approxDistanceKm}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[11px] text-neutral-500">
+                      When entered, fare is calculated directly using this km distance at the applicable per-km rate.
+                    </p>
+                  )}
+                </div>
+
+                {form.tripType === 'OUTSTATION_ROUND_TRIP' &&
+                  (form.approxDistanceKm || '').trim() !== '' && (
+                    <div>
+                      <label
+                        htmlFor="qs-approx-hours"
+                        className="block text-sm font-medium text-[#141517] mb-1.5"
+                      >
+                        Est. Driving Time (hrs){' '}
+                        <span className="text-neutral-400 font-normal">(Optional)</span>
+                      </label>
+                      <input
+                        id="qs-approx-hours"
+                        type="number"
+                        inputMode="decimal"
+                        min="0.25"
+                        step="0.25"
+                        value={form.approxDrivingHours || ''}
+                        onChange={(e) => {
+                          setForm((prev) => ({
+                            ...prev,
+                            approxDrivingHours: e.target.value,
+                          }));
+                          if (fieldErrors.approxDrivingHours) {
+                            setFieldErrors((prev) => ({
+                              ...prev,
+                              approxDrivingHours: '',
+                            }));
+                          }
+                        }}
+                        placeholder="Auto-estimated if left blank"
+                        className={`w-full min-h-[46px] px-3.5 py-2.5 bg-white border rounded-xl text-sm text-[#141517] tabular-nums-mono placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#F5B800] focus:border-[#141517] ${
+                          fieldErrors.approxDrivingHours
+                            ? 'border-red-500'
+                            : 'border-[#D9D9D2]'
+                        }`}
+                      />
+                      {fieldErrors.approxDrivingHours ? (
+                        <p className="mt-1.5 text-xs text-red-600" role="alert">
+                          {fieldErrors.approxDrivingHours}
+                        </p>
+                      ) : (
+                        <p className="mt-1 text-[11px] text-neutral-500">
+                          Used for round-trip free-time allowance (driving time + 2 hrs).
+                        </p>
+                      )}
+                    </div>
+                  )}
+              </div>
             </div>
 
             <div className="pt-2 border-t border-[#EFEFEA] space-y-4">
